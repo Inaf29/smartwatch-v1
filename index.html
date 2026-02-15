@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32-C3 BLE Clock Sync</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+        
+        .container {
+            background: white;
+            border-radius: 20px;
+            padding: 40px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            max-width: 500px;
+            width: 100%;
+        }
+        
+        h1 {
+            color: #333;
+            margin-bottom: 10px;
+            text-align: center;
+        }
+        
+        .subtitle {
+            color: #666;
+            text-align: center;
+            margin-bottom: 30px;
+            font-size: 14px;
+        }
+        
+        .status {
+            padding: 15px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            text-align: center;
+            font-weight: 500;
+        }
+        
+        .status.disconnected {
+            background: #fee;
+            color: #c33;
+        }
+        
+        .status.connected {
+            background: #efe;
+            color: #3c3;
+        }
+        
+        .status.connecting {
+            background: #ffeaa7;
+            color: #d63031;
+        }
+        
+        .time-display {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+        
+        .time-display h2 {
+            color: #667eea;
+            font-size: 36px;
+            margin-bottom: 10px;
+        }
+        
+        .time-display p {
+            color: #666;
+            font-size: 18px;
+        }
+        
+        button {
+            width: 100%;
+            padding: 15px;
+            border: none;
+            border-radius: 10px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+            margin-bottom: 10px;
+        }
+        
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+        }
+        
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+        }
+        
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        
+        .btn-secondary {
+            background: #6c757d;
+            color: white;
+        }
+        
+        .info {
+            background: #e7f3ff;
+            padding: 15px;
+            border-radius: 10px;
+            margin-top: 20px;
+            font-size: 14px;
+            color: #004085;
+        }
+        
+        .log {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 10px;
+            margin-top: 20px;
+            max-height: 150px;
+            overflow-y: auto;
+            font-size: 12px;
+            font-family: monospace;
+        }
+        
+        .log-entry {
+            padding: 5px 0;
+            border-bottom: 1px solid #dee2e6;
+        }
+        
+        .log-entry:last-child {
+            border-bottom: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🕐 ESP32-C3 Clock</h1>
+        <p class="subtitle">Sinkronisasi Waktu via BLE</p>
+        
+        <div id="status" class="status disconnected">
+            Tidak Terhubung
+        </div>
+        
+        <div class="time-display">
+            <h2 id="currentTime">--:--:--</h2>
+            <p id="currentDate">-- --- ----</p>
+        </div>
+        
+        <button id="connectBtn" class="btn-primary" onclick="connectDevice()">
+            Hubungkan ke ESP32-C3
+        </button>
+        
+        <button id="syncBtn" class="btn-secondary" onclick="syncTime()">
+            Sinkronkan Waktu
+        </button>
+        
+        <div class="info">
+            <strong>ℹ️ Cara Penggunaan:</strong><br>
+            1. Pastikan ESP32-C3 sudah menyala<br>
+            2. Klik "Hubungkan ke ESP32-C3"<br>
+            3. Pilih perangkat BLE dari daftar (sesuai nama yang diset)<br>
+            4. Klik "Sinkronkan Waktu" untuk update RTC<br>
+            <br>
+            <strong>⚠️ Troubleshooting:</strong><br>
+            - Jika gagal terhubung, pastikan ESP32 tidak terhubung ke perangkat lain<br>
+            - Restart ESP32 jika masih gagal<br>
+            - Pastikan Bluetooth di komputer/HP sudah aktif
+        </div>
+        
+        <div class="log" id="log"></div>
+    </div>
+
+    <script>
+        const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+        const CHARACTERISTIC_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
+        
+        let bluetoothDevice;
+        let characteristic;
+        
+        function updateClock() {
+            const now = new Date();
+            
+            const hours = String(now.getHours()).padStart(2, '0');
+            const minutes = String(now.getMinutes()).padStart(2, '0');
+            const seconds = String(now.getSeconds()).padStart(2, '0');
+            
+            const day = String(now.getDate()).padStart(2, '0');
+            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+            const month = months[now.getMonth()];
+            const year = now.getFullYear();
+            
+            document.getElementById('currentTime').textContent = `${hours}:${minutes}:${seconds}`;
+            document.getElementById('currentDate').textContent = `${day} ${month} ${year}`;
+        }
+        
+        function addLog(message) {
+            const log = document.getElementById('log');
+            const entry = document.createElement('div');
+            entry.className = 'log-entry';
+            const time = new Date().toLocaleTimeString();
+            entry.textContent = `[${time}] ${message}`;
+            log.insertBefore(entry, log.firstChild);
+        }
+        
+        function updateStatus(message, type) {
+            const status = document.getElementById('status');
+            status.textContent = message;
+            status.className = `status ${type}`;
+        }
+        
+        async function connectDevice() {
+            try {
+                updateStatus('Menghubungkan...', 'connecting');
+                addLog('Mencari perangkat BLE...');
+                
+                // Gunakan acceptAllDevices untuk melihat semua perangkat
+                bluetoothDevice = await navigator.bluetooth.requestDevice({
+                    acceptAllDevices: true,
+                    optionalServices: [SERVICE_UUID]
+                });
+                
+                addLog(`Perangkat ditemukan: ${bluetoothDevice.name}`);
+                
+                try {
+                    const server = await bluetoothDevice.gatt.connect();
+                    addLog('Terhubung ke GATT server');
+                    
+                    const service = await server.getPrimaryService(SERVICE_UUID);
+                    addLog('Service ditemukan');
+                    
+                    characteristic = await service.getCharacteristic(CHARACTERISTIC_UUID);
+                    addLog('Characteristic ditemukan');
+                    
+                    updateStatus('Terhubung ke ' + bluetoothDevice.name, 'connected');
+                    document.getElementById('connectBtn').textContent = 'Putuskan Koneksi';
+                    document.getElementById('connectBtn').onclick = disconnectDevice;
+                    
+                    addLog('Siap untuk sinkronisasi waktu!');
+                    
+                    bluetoothDevice.addEventListener('gattserverdisconnected', onDisconnected);
+                } catch(connectError) {
+                    addLog(`Error koneksi: ${connectError.message}`);
+                    addLog('Perangkat mungkin sudah terhubung ke perangkat lain');
+                    addLog('Coba restart ESP32 atau putuskan koneksi dari perangkat lain');
+                    updateStatus('Gagal terhubung - Perangkat sibuk', 'disconnected');
+                }
+                
+            } catch(error) {
+                console.error('Error:', error);
+                updateStatus('Gagal terhubung', 'disconnected');
+                addLog(`Error: ${error.message}`);
+            }
+        }
+        
+        function disconnectDevice() {
+            if (bluetoothDevice && bluetoothDevice.gatt.connected) {
+                bluetoothDevice.gatt.disconnect();
+                addLog('Koneksi diputus oleh pengguna');
+            }
+        }
+        
+        function onDisconnected() {
+            updateStatus('Tidak Terhubung', 'disconnected');
+            document.getElementById('connectBtn').textContent = 'Hubungkan ke ESP32-C3';
+            document.getElementById('connectBtn').onclick = connectDevice;
+            addLog('Perangkat terputus');
+        }
+        
+        async function syncTime() {
+            try {
+                // Jika belum ada koneksi, coba hubungkan dulu
+                if (!bluetoothDevice || !bluetoothDevice.gatt.connected) {
+                    addLog('Mencoba menghubungkan ke perangkat...');
+                    
+                    // Cari perangkat yang sudah pernah terhubung
+                    const devices = await navigator.bluetooth.getDevices();
+                    
+                    if (devices.length > 0) {
+                        bluetoothDevice = devices[0];
+                        addLog(`Menggunakan perangkat tersimpan: ${bluetoothDevice.name}`);
+                        
+                        const server = await bluetoothDevice.gatt.connect();
+                        const service = await server.getPrimaryService(SERVICE_UUID);
+                        characteristic = await service.getCharacteristic(CHARACTERISTIC_UUID);
+                        
+                        updateStatus('Terhubung ke ' + bluetoothDevice.name, 'connected');
+                        addLog('Koneksi berhasil');
+                    } else {
+                        addLog('Tidak ada perangkat tersimpan. Silakan hubungkan terlebih dahulu.');
+                        updateStatus('Silakan hubungkan perangkat terlebih dahulu', 'disconnected');
+                        return;
+                    }
+                }
+                
+                const now = new Date();
+                
+                const year = now.getFullYear();
+                const month = String(now.getMonth() + 1).padStart(2, '0');
+                const day = String(now.getDate()).padStart(2, '0');
+                const hours = String(now.getHours()).padStart(2, '0');
+                const minutes = String(now.getMinutes()).padStart(2, '0');
+                const seconds = String(now.getSeconds()).padStart(2, '0');
+                
+                const timeString = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+                
+                const encoder = new TextEncoder();
+                await characteristic.writeValue(encoder.encode(timeString));
+                
+                addLog(`Waktu berhasil disinkronkan: ${timeString}`);
+                updateStatus('Waktu tersinkronisasi! ✓', 'connected');
+                
+                setTimeout(() => {
+                    if (bluetoothDevice && bluetoothDevice.gatt.connected) {
+                        updateStatus('Terhubung ke ' + bluetoothDevice.name, 'connected');
+                    }
+                }, 2000);
+                
+            } catch(error) {
+                console.error('Error:', error);
+                addLog(`Error saat sinkronisasi: ${error.message}`);
+                updateStatus('Gagal sinkronisasi', 'disconnected');
+            }
+        }
+        
+        // Update clock setiap detik
+        setInterval(updateClock, 1000);
+        updateClock();
+        
+        // Check BLE support
+        if (!navigator.bluetooth) {
+            updateStatus('Browser tidak mendukung Web Bluetooth', 'disconnected');
+            document.getElementById('connectBtn').disabled = true;
+            addLog('Error: Web Bluetooth API tidak tersedia');
+            addLog('Gunakan browser Chrome, Edge, atau Opera');
+        } else {
+            addLog('Web Bluetooth API siap');
+        }
+    </script>
+</body>
+</html>
